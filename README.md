@@ -1,6 +1,6 @@
 # Alpaca Autonomous Trading Platform
 
-An algorithmic trading platform built in Python using Alpaca's API, being developed toward an event-driven system for automated equity analysis, systematic order routing, and capital preservation. Decoupled modules handle account connectivity, historical market data ingestion, systematic signals, and paper order routing.
+An algorithmic trading platform built in Python using Alpaca's API, being developed toward an event-driven system for automated equity analysis, systematic order routing, and capital preservation. Decoupled modules handle account connectivity, historical market data ingestion, systematic signals, paper order routing, and SQLite audit persistence.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ The platform follows a decoupled architecture with four core pillars:
 | Data Ingestion | Retrieve multi-asset historical OHLCV bars and normalize them into UTC-indexed pandas DataFrames. |
 | Signal Engine | Evaluate EMA trend filters and RSI pullback conditions on completed bars. |
 | Risk & Execution | Apply capital limits, size positions, and route bracket orders with stop-loss and take-profit protection. |
-| Audit Logging | Persist transactions and expose operational and performance monitoring. |
+| Audit Logging | Persist evaluated signals and submitted orders in SQLite, with pandas queries for analysis. |
 
 Event-driven orchestration is the target architecture; the implemented entry points currently execute on demand.
 
@@ -72,7 +72,7 @@ Prints the signal, latest close, EMA 9, EMA 21, RSI 14, and bar timestamp for ea
 python execution.py
 ```
 
-Fetches completed bars, generates signals, and submits paper orders. BUY checks existing positions, pending buys, and buying power before submitting a GTC market bracket. SELL requests closure of a held position. HOLD takes no action. The console summary reports submission outcomes, not confirmed fills.
+Fetches completed bars, generates signals, and submits paper orders. BUY checks existing positions, pending buys, and buying power before submitting a GTC market bracket. SELL requests closure of a held position. HOLD places no order. The pipeline initializes SQLite, logs signals before evaluation, and records successful BUY and SELL submissions. The console summary reports submission outcomes, not confirmed fills.
 
 Run one router instance at a time. Broker queries and submission are not atomic. Failed or ambiguous submissions are not automatically retried; reconcile broker orders first. Existing protective orders are left intact during a close request; Alpaca may reject the close if those orders reserve shares. Reconcile those orders before retrying. Bracket prices use the signal close rather than the eventual fill price.
 
@@ -151,6 +151,43 @@ Each symbol's result contains:
 
 Insufficient data returns HOLD with a `reason` field and `None` for the indicators. An empty frame also has `None` for its price and timestamp. Unsorted indexes are rejected; frames eligible for indicator calculation must contain finite numeric close prices.
 
+## SQLite persistence
+
+`database.py` uses Python's built-in `sqlite3` library and pandas. The default file, `trading_platform.db`, is created in the current working directory. Run commands from the project root to use a consistent database. Both `*.db` and `trading_platform.db` are ignored by Git.
+
+| Table | Recorded fields |
+| --- | --- |
+| `signals_log` | Bar timestamp, symbol, signal, current price, EMA 9, EMA 21, and RSI 14. |
+| `orders_log` | Logging timestamp, symbol, side, quantity, reference price, bracket targets, Alpaca order ID, and submission status. |
+
+Each table also has an automatically incremented ID. Inserts use parameterized SQL, and timestamps are normalized to UTC. Signal timestamps identify the evaluated bar; order timestamps identify when the submission was logged.
+
+`execution.py` initializes the schema automatically. Every signal is passed to `log_signal()` before routing, including HOLD and signals skipped by position or buying-power checks. Successful bracket submissions are logged as BUY with their targets; successful position-close requests are logged as SELL. Running `strategy.py` alone does not write audit records.
+
+If signal logging fails, that symbol is skipped without submitting an order. Empty-bar signals without a timestamp or price cannot satisfy the database schema and follow this path. If order logging fails after broker submission, an `AUDIT ERROR` identifies the submitted order for reconciliation; the router does not resubmit it.
+
+Order rows describe submissions, not confirmed fills. BUY reference prices come from the signal; SELL reference prices come from the position snapshot. Fill prices, subsequent status changes, and automatic bracket exits are not synchronized into SQLite. Repeated runs append records; there is no signal deduplication.
+
+### Query audit history
+
+```python
+from database import init_db, get_recent_signals, get_order_history
+
+init_db()
+print(get_recent_signals(limit=50))
+print(get_order_history(limit=50))
+```
+
+Both query helpers return pandas DataFrames sorted by timestamp descending, then ID descending. All database helpers accept a `db_name` argument for a separate database file. These functions can support a future dashboard; a Streamlit interface is not included yet.
+
+### Run the database sample
+
+```bash
+python database.py
+```
+
+Creates the schema and appends one `DEMO` signal and one `DEMO` order record to the default database, then prints both tables' recent records. Each run adds another pair of dummy records; no broker orders are placed. This sample is optional and is not needed before running `execution.py`.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -160,6 +197,8 @@ Insufficient data returns HOLD with a `reason` field and `None` for the indicato
 | Missing or empty credentials | Set both credential names exactly as shown in the root `.env`; also check for empty exported environment variables. |
 | Account or market data request fails | Verify paper credentials, connectivity, and market data access. |
 | No bars or HOLD due to insufficient data | Check the date range and available trading sessions; increase `lookback_days` when calling the feed if needed. |
+| Signal logging fails | Check database directory permissions and that the signal includes a valid timestamp and price. That symbol is skipped. |
+| `AUDIT ERROR` after submission | Reconcile the displayed Alpaca order ID with SQLite. The broker submission succeeded; do not resubmit it to repair the log. |
 
 ## Validation and development workflow
 
@@ -171,7 +210,7 @@ Integration and connectivity were validated directly against the live Alpaca Pap
 | Market clock retrieval | Passed. |
 | IEX historical bars for SPY, QQQ, AAPL, MSFT, and NVDA | Passed; non-empty data returned for all five assets. |
 
-These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. The offline execution suite covers sizing, bracket construction, duplicate checks, buying-power reservation, exits, and failure handling. Run it with `python -m unittest discover -s tests -v`. Connectivity validation does not establish strategy performance.
+These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. The offline suite covers routing, signal and order logging calls, audit failures, schema initialization, SQL parameterization, UTC ordering, and database round trips. All 13 tests passed. A separate temporary-database integration check confirmed three signal records and two order records with a mocked broker client. Run the suite with `python -m unittest discover -s tests -v`. Connectivity validation does not establish strategy performance.
 
 For local development, activate `.venv`, install `requirements.txt`, and run `test_connection.py`, `data_feed.py`, and `strategy.py` in sequence. Recheck connectivity after credential or dependency changes, and validate indicator behavior after strategy changes.
 
@@ -184,7 +223,9 @@ For local development, activate `.venv`, install `requirements.txt`, and run `te
 | `data_feed.py` | Fetches historical IEX bars and returns one pandas DataFrame per symbol. |
 | `strategy.py` | Calculates EMA 9, EMA 21, and RSI 14; generates BUY, SELL, or HOLD signals and prints a watchlist table. |
 | `execution.py` | Routes paper bracket entries and position exits with position, pending-order, and buying-power checks. |
+| `database.py` | Creates SQLite log tables, persists signals and orders, and exposes pandas history queries. |
+| `tests/` | Offline execution and SQLite persistence tests. |
 | `requirements.txt` | Declares `alpaca-py`, `python-dotenv`, and `pandas`. |
 | `.vscode/settings.json` | Sets the default Python interpreter to the project's `.venv`. |
 
-Data flows from `.env` through `config.py` into `data_feed.py`, then into `strategy.py`. The account diagnostic script loads `.env` independently and uses `TradingClient(..., paper=True)`.
+Data flows from `.env` through `config.py` into `data_feed.py`, then into `strategy.py` and `execution.py`. The execution pipeline writes audit records through `database.py`. The account diagnostic script loads `.env` independently and uses `TradingClient(..., paper=True)`.

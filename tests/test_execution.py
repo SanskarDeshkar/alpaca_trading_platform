@@ -13,6 +13,10 @@ with patch.dict(os.environ, {'ALPACA_API_KEY': 'test', 'ALPACA_SECRET_KEY': 'tes
 
 class ExecutionTests(unittest.TestCase):
     def setUp(self):
+        for name in ('init_db', 'log_signal', 'log_order'):
+            patcher = patch.object(execution, name)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
         self.client = MagicMock()
         self.client.get_all_positions.return_value = []
         self.client.get_orders.return_value = []
@@ -23,6 +27,18 @@ class ExecutionTests(unittest.TestCase):
         self.output = contextlib.redirect_stdout(io.StringIO())
         self.output.__enter__()
         self.addCleanup(self.output.__exit__, None, None, None)
+
+    def test_signal_logging_failure_blocks_submission(self):
+        self.log_signal.side_effect = OSError('disk full')
+        result = execution.process_signals({'SPY': {'signal': 'BUY', 'current_price': 100}})
+        self.assertEqual(result[0]['status'], 'ERROR')
+        self.client.submit_order.assert_not_called()
+
+    def test_order_logging_failure_preserves_submission(self):
+        self.log_order.side_effect = OSError('disk full')
+        result = execution.process_signals({'SPY': {'signal': 'BUY', 'current_price': 100}})
+        self.assertEqual(result[0]['status'], 'SUBMITTED')
+        self.client.submit_order.assert_called_once()
 
     def test_quantity(self):
         for price in [0, -1, float('nan'), float('inf'), 10001]:
@@ -37,6 +53,9 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(request.time_in_force.value, 'gtc')
         self.assertEqual(request.take_profit.limit_price, 104)
         self.assertEqual(request.stop_loss.stop_price, 98)
+        self.log_order.assert_called_once_with(symbol='SPY', side='BUY', qty=100,
+            price=100, take_profit=104, stop_loss=98,
+            order_id=str(self.client.submit_order.return_value.id), status='SUBMITTED')
 
     def test_duplicate_checks(self):
         self.client.get_all_positions.return_value = [SimpleNamespace(symbol='SPY', qty='1')]
@@ -62,9 +81,12 @@ class ExecutionTests(unittest.TestCase):
         self.client.submit_order.assert_not_called()
 
     def test_close_and_hold(self):
-        self.client.get_all_positions.return_value = [SimpleNamespace(symbol='SPY', qty='2')]
+        self.client.get_all_positions.return_value = [SimpleNamespace(symbol='SPY', qty='2', current_price='101')]
         execution.process_signals({'SPY': {'signal': 'SELL'}, 'NVDA': {'signal': 'HOLD'}})
         self.client.close_position.assert_called_once_with('SPY')
+        self.assertEqual(self.log_signal.call_count, 2)
+        self.log_order.assert_called_once_with(symbol='SPY', side='SELL', qty=2,
+            price=101, order_id=str(self.client.close_position.return_value.id), status='SUBMITTED')
         self.client.submit_order.assert_not_called()
 
     def test_submission_failure(self):

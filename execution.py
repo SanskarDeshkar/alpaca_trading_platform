@@ -4,6 +4,8 @@ import math
 import sys
 from typing import Any
 
+from database import init_db, log_signal, log_order
+
 import pandas as pd
 from alpaca.trading.client import TradingClient
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderStatus
@@ -57,24 +59,45 @@ def submit_bracket_buy(symbol: str, qty: int, current_price: float) -> Any | Non
         )
         order = client.submit_order(order_data=request)
         print(f"[SUBMITTED] {symbol}: BUY {qty} shares; TP ${take_profit_price:.2f}; SL ${stop_loss_price:.2f}")
-        return order
     except Exception as exc:
         print(f"[ERROR] {symbol}: bracket submission failed ({exc}); check broker orders before retrying.")
         return None
+    _persist_order(
+        symbol=symbol, side="BUY", qty=qty, price=current_price,
+        take_profit=take_profit_price, stop_loss=stop_loss_price,
+        order_id=str(order.id), status="SUBMITTED",
+    )
+    return order
+
+
+def _persist_order(**details: Any) -> None:
+    """Keep a persistence failure distinct from an already submitted order."""
+    try:
+        log_order(**details)
+    except Exception as exc:
+        print(f"[AUDIT ERROR] {details['symbol']}: order {details['order_id']} was submitted "
+              f"but database logging failed ({exc}); reconcile the log, do not resubmit.")
 
 
 def close_position_if_held(symbol: str) -> Any | None:
     """Request a full position close, leaving existing orders untouched."""
     try:
-        if not get_open_positions().get(symbol, 0):
+        position = next((p for p in client.get_all_positions() if p.symbol == symbol and float(p.qty)), None)
+        if position is None:
             print(f"[SKIP] {symbol}: no position to close.")
             return None
+        qty = abs(float(position.qty))
+        price = float(position.current_price)
         order = client.close_position(symbol)
         print(f"[SUBMITTED] {symbol}: position close requested.")
-        return order
     except Exception as exc:
         print(f"[ERROR] {symbol}: close failed ({exc}); check broker orders before retrying.")
         return None
+    _persist_order(
+        symbol=symbol, side="SELL", qty=int(qty) if qty.is_integer() else qty,
+        price=price, order_id=str(order.id), status="SUBMITTED",
+    )
+    return order
 
 
 def process_signals(signals: dict[str, dict]) -> list[dict[str, Any]]:
@@ -83,12 +106,20 @@ def process_signals(signals: dict[str, dict]) -> list[dict[str, Any]]:
     Run a single router instance. Broker checks do not provide an atomic lock
     against another process placing orders at the same time.
     """
+    init_db()
     summary: list[dict[str, Any]] = []
     remaining_power: float | None = None
     for ticker, signal_data in signals.items():
         symbol = ticker.strip().upper()
         signal = signal_data.get("signal", "HOLD")
         row: dict[str, Any] = {"symbol": symbol, "signal": signal, "status": "SKIPPED", "detail": ""}
+        try:
+            log_signal({**signal_data, "symbol": symbol, "signal": signal})
+        except Exception as exc:
+            row.update(status="ERROR", detail=f"Signal logging failed ({exc}); no order submitted")
+            print(f"[ERROR] {symbol}: {row['detail']}")
+            summary.append(row)
+            continue
         try:
             if signal == "BUY":
                 if get_open_positions().get(symbol, 0) or has_pending_order(symbol):
@@ -134,6 +165,7 @@ def main() -> int:
     from strategy import generate_signals
 
     try:
+        init_db()
         bars = get_recent_bars(WATCHLIST)
         cutoff = pd.Timestamp.now(tz="UTC").floor("15min")
         completed = {symbol: frame.loc[frame.index < cutoff].copy() for symbol, frame in bars.items()}
