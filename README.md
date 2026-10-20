@@ -10,31 +10,10 @@ The platform follows a decoupled architecture with four core pillars:
 | --- | --- | --- |
 | Data Ingestion | Retrieve multi-asset historical OHLCV bars and normalize them into UTC-indexed pandas DataFrames. | Implemented in `data_feed.py`. |
 | Signal Engine | Evaluate EMA trend filters and RSI pullback conditions on completed bars. | Implemented in `strategy.py`. |
-| Risk & Execution | Apply capital limits, size positions, and route bracket orders with stop-loss and take-profit protection. | Risk constants defined in `config.py`; execution planned for Phase 4. |
-| Audit Logging | Persist transactions and expose operational and performance monitoring. | SQLite persistence and a Streamlit cockpit planned for Phase 5. |
+| Risk & Execution | Apply capital limits, size positions, and route bracket orders with stop-loss and take-profit protection. | Risk constants defined in `config.py`; execution planned. |
+| Audit Logging | Persist transactions and expose operational and performance monitoring. | SQLite persistence and a Streamlit cockpit planned. |
 
 Event-driven orchestration is the target architecture; the implemented entry points currently execute on demand.
-
-## Implementation roadmap
-
-- [x] **Phase 1: Authentication & Account Handshake** — Secure local `.env` credentials and Alpaca paper trading client.
-- [x] **Phase 2: Market Data Pipeline** — Historical OHLCV multi-asset ingestion via pandas.
-- [x] **Phase 3: Systematic Strategy Engine** — EMA 9/21 trend filter and 14-period RSI pullback logic.
-- [ ] **Phase 4: Execution & Risk Management** — Bracket orders, take-profit/stop-loss caps, and automated position sizing.
-- [ ] **Phase 5: Audit Persistence & Performance Cockpit** — SQLite transaction logging and Streamlit monitoring.
-
-## What is implemented
-
-| File | Purpose |
-| --- | --- |
-| `config.py` | Loads and validates credentials from `.env`; exports the watchlist and risk settings. |
-| `test_connection.py` | Connects to the paper account and prints account status, cash, buying power, equity, and whether the market is open. |
-| `data_feed.py` | Fetches historical IEX bars and returns one pandas DataFrame per symbol. |
-| `strategy.py` | Calculates EMA 9, EMA 21, and RSI 14; generates BUY, SELL, or HOLD signals and prints a watchlist table. |
-| `requirements.txt` | Declares `alpaca-py`, `python-dotenv`, and `pandas`. |
-| `.vscode/settings.json` | Sets the default Python interpreter to the project's `.venv`. |
-
-Data flows from `.env` through `config.py` into `data_feed.py`, then into `strategy.py`. The account diagnostic script loads `.env` independently and uses `TradingClient(..., paper=True)`.
 
 ## Setup on macOS
 
@@ -184,4 +163,17 @@ Integration and connectivity were validated directly against the live Alpaca Pap
 
 These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. A persistent automated test suite remains future work; connectivity validation does not establish strategy performance.
 
-For local development, activate `.venv`, install `requirements.txt`, and run `test_connection.py`, `data_feed.py`, and `strategy.py` in sequence. Recheck connectivity after credential or dependency changes, and validate indicator behavior after strategy changes. Phases 4 and 5 track the remaining execution, risk enforcement, persistence, and monitoring work.
+For local development, activate `.venv`, install `requirements.txt`, and run `test_connection.py`, `data_feed.py`, and `strategy.py` in sequence. Recheck connectivity after credential or dependency changes, and validate indicator behavior after strategy changes.
+
+## Project structure
+
+| File | Purpose |
+| --- | --- |
+| `config.py` | Loads and validates credentials from `.env`; exports the watchlist and risk settings. |
+| `test_connection.py` | Connects to the paper account and prints account status, cash, buying power, equity, and whether the market is open. |
+| `data_feed.py` | Fetches historical IEX bars and returns one pandas DataFrame per symbol. |
+| `strategy.py` | Calculates EMA 9, EMA 21, and RSI 14; generates BUY, SELL, or HOLD signals and prints a watchlist table. |
+| `requirements.txt` | Declares `alpaca-py`, `python-dotenv`, and `pandas`. |
+| `.vscode/settings.json` | Sets the default Python interpreter to the project's `.venv`. |
+
+Data flows from `.env` through `config.py` into `data_feed.py`, then into `strategy.py`. The account diagnostic script loads `.env` independently and uses `TradingClient(..., paper=True)`.
