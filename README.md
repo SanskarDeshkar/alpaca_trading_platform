@@ -1,17 +1,17 @@
 # Alpaca Autonomous Trading Platform
 
-An algorithmic trading platform built in Python using Alpaca's API, being developed toward an event-driven system for automated equity analysis, systematic order routing, and capital preservation. The current development milestone delivers account connectivity, historical market data ingestion, and systematic signal generation through command-line workflows.
+An algorithmic trading platform built in Python using Alpaca's API, being developed toward an event-driven system for automated equity analysis, systematic order routing, and capital preservation. Decoupled modules handle account connectivity, historical market data ingestion, systematic signals, and paper order routing.
 
 ## Architecture
 
 The platform follows a decoupled architecture with four core pillars:
 
-| Pillar | Responsibility | Implementation status |
-| --- | --- | --- |
-| Data Ingestion | Retrieve multi-asset historical OHLCV bars and normalize them into UTC-indexed pandas DataFrames. | Implemented in `data_feed.py`. |
-| Signal Engine | Evaluate EMA trend filters and RSI pullback conditions on completed bars. | Implemented in `strategy.py`. |
-| Risk & Execution | Apply capital limits, size positions, and route bracket orders with stop-loss and take-profit protection. | Risk constants defined in `config.py`; execution planned. |
-| Audit Logging | Persist transactions and expose operational and performance monitoring. | SQLite persistence and a Streamlit cockpit planned. |
+| Pillar | Responsibility |
+| --- | --- |
+| Data Ingestion | Retrieve multi-asset historical OHLCV bars and normalize them into UTC-indexed pandas DataFrames. |
+| Signal Engine | Evaluate EMA trend filters and RSI pullback conditions on completed bars. |
+| Risk & Execution | Apply capital limits, size positions, and route bracket orders with stop-loss and take-profit protection. |
+| Audit Logging | Persist transactions and expose operational and performance monitoring. |
 
 Event-driven orchestration is the target architecture; the implemented entry points currently execute on demand.
 
@@ -66,6 +66,16 @@ python strategy.py
 
 Prints the signal, latest close, EMA 9, EMA 21, RSI 14, and bar timestamp for each watchlist asset. The command excludes the ongoing 15-minute bar before calculating signals. Each command runs once and exits; there is no background polling or trading loop.
 
+### Route signals to paper orders
+
+```bash
+python execution.py
+```
+
+Fetches completed bars, generates signals, and submits paper orders. BUY checks existing positions, pending buys, and buying power before submitting a GTC market bracket. SELL requests closure of a held position. HOLD takes no action. The console summary reports submission outcomes, not confirmed fills.
+
+Run one router instance at a time. Broker queries and submission are not atomic. Failed or ambiguous submissions are not automatically retried; reconcile broker orders first. Existing protective orders are left intact during a close request; Alpaca may reject the close if those orders reserve shares. Reconcile those orders before retrying. Bracket prices use the signal close rather than the eventual fill price.
+
 ## Configuration
 
 Edit these constants in `config.py`:
@@ -77,7 +87,7 @@ Edit these constants in `config.py`:
 | `STOP_LOSS_PCT` | `0.02` (2%) |
 | `TAKE_PROFIT_PCT` | `0.04` (4%) |
 
-The risk parameters are configuration values for future execution logic. They do not currently size positions or place stop-loss/take-profit orders.
+The execution module uses these parameters to size whole-share entries and set bracket exit prices. Sizing uses the signal price; market fills can differ, so the configured allocation is not a guaranteed fill-value cap.
 
 ## Market data interface
 
@@ -161,7 +171,7 @@ Integration and connectivity were validated directly against the live Alpaca Pap
 | Market clock retrieval | Passed. |
 | IEX historical bars for SPY, QQQ, AAPL, MSFT, and NVDA | Passed; non-empty data returned for all five assets. |
 
-These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. A persistent automated test suite remains future work; connectivity validation does not establish strategy performance.
+These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. The offline execution suite covers sizing, bracket construction, duplicate checks, buying-power reservation, exits, and failure handling. Run it with `python -m unittest discover -s tests -v`. Connectivity validation does not establish strategy performance.
 
 For local development, activate `.venv`, install `requirements.txt`, and run `test_connection.py`, `data_feed.py`, and `strategy.py` in sequence. Recheck connectivity after credential or dependency changes, and validate indicator behavior after strategy changes.
 
@@ -173,6 +183,7 @@ For local development, activate `.venv`, install `requirements.txt`, and run `te
 | `test_connection.py` | Connects to the paper account and prints account status, cash, buying power, equity, and whether the market is open. |
 | `data_feed.py` | Fetches historical IEX bars and returns one pandas DataFrame per symbol. |
 | `strategy.py` | Calculates EMA 9, EMA 21, and RSI 14; generates BUY, SELL, or HOLD signals and prints a watchlist table. |
+| `execution.py` | Routes paper bracket entries and position exits with position, pending-order, and buying-power checks. |
 | `requirements.txt` | Declares `alpaca-py`, `python-dotenv`, and `pandas`. |
 | `.vscode/settings.json` | Sets the default Python interpreter to the project's `.venv`. |
 
