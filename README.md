@@ -1,6 +1,6 @@
 # Alpaca Autonomous Trading Platform
 
-An algorithmic trading platform built in Python using Alpaca's API, being developed toward an event-driven system for automated equity analysis, systematic order routing, and capital preservation. Decoupled modules handle account connectivity, historical market data ingestion, systematic signals, paper order routing, and SQLite audit persistence.
+An algorithmic trading platform built in Python using Alpaca's API, being developed toward an event-driven system for automated equity analysis, systematic order routing, and capital preservation. Decoupled modules handle account connectivity, historical market data ingestion, systematic signals, paper order routing, SQLite audit persistence, and a read-only Streamlit monitoring cockpit.
 
 ## Architecture
 
@@ -13,7 +13,7 @@ The platform follows a decoupled architecture with four core pillars:
 | Risk & Execution | Apply capital limits, size positions, and route bracket orders with stop-loss and take-profit protection. |
 | Audit Logging | Persist evaluated signals and submitted orders in SQLite, with pandas queries for analysis. |
 
-Event-driven orchestration is the target architecture; the implemented entry points currently execute on demand.
+A Streamlit presentation layer reads broker snapshots, evaluates signals in memory, and displays SQLite history without invoking execution. Event-driven orchestration is the target architecture; the trading entry points currently execute on demand.
 
 ## Setup on macOS
 
@@ -65,6 +65,31 @@ python strategy.py
 ```
 
 Prints the signal, latest close, EMA 9, EMA 21, RSI 14, and bar timestamp for each watchlist asset. The command excludes the ongoing 15-minute bar before calculating signals. Each command runs once and exits; there is no background polling or trading loop.
+
+### Open the monitoring cockpit
+
+From the project root, install the dashboard dependencies and launch Streamlit:
+
+```bash
+python -m pip install -r requirements.txt
+python -m streamlit run app.py
+```
+
+Open the local URL printed in the terminal. Keep the terminal running while using the dashboard; press `Ctrl+C` to stop it.
+
+The read-only dashboard displays paper equity, cash, buying power, market status, held positions, watchlist signals, interactive close/EMA and RSI charts, and the latest 100 records from each SQLite audit table. The sidebar refresh button reruns the dashboard; API snapshots are cached for 60 seconds, including across symbol changes. Charts and signals use completed 15-minute IEX bars.
+
+| Dashboard section | Contents |
+| --- | --- |
+| Account & market snapshot | Paper equity, cash balance, buying power, and OPEN/CLOSED market status. |
+| Held positions | Symbol, quantity, current price, market value, and unrealized P/L; an info message when no positions are held. |
+| Watchlist signals | Symbol, latest close, EMA 9, EMA 21, RSI 14, and BUY/SELL/HOLD. |
+| Technical chart | Symbol selector, close and EMA overlays, and RSI reference levels at 70, 30, and the 45 pullback threshold. |
+| Audit history | **Signals Log (SQLite)** and **Orders Log (SQLite)** tabs with interactive tables. |
+
+**Refresh Market Data & Signals** reuses cached API results until their 60-second TTL expires; it does not force an API call on every click. There is no automatic polling. The displayed fetch timestamp identifies the market snapshot, and SQLite logs are reread on each dashboard rerun.
+
+The cockpit never routes orders or logs evaluated signals. Its only database write is idempotent schema initialization. Account, market-data, and database failures are shown independently so available sections remain usable.
 
 ### Route signals to paper orders
 
@@ -178,7 +203,7 @@ print(get_recent_signals(limit=50))
 print(get_order_history(limit=50))
 ```
 
-Both query helpers return pandas DataFrames sorted by timestamp descending, then ID descending. All database helpers accept a `db_name` argument for a separate database file. These functions can support a future dashboard; a Streamlit interface is not included yet.
+Both query helpers return pandas DataFrames sorted by timestamp descending, then ID descending. All database helpers accept a `db_name` argument for a separate database file. The Streamlit cockpit uses these functions to display audit history.
 
 ### Run the database sample
 
@@ -192,13 +217,16 @@ Creates the schema and appends one `DEMO` signal and one `DEMO` order record to 
 
 | Symptom | What to check |
 | --- | --- |
-| `No module named 'alpaca'`, `'dotenv'`, or `'pandas'` | Activate `.venv` and run `python -m pip install -r requirements.txt`. The Alpaca package name is `alpaca-py`. |
+| Missing `alpaca`, `dotenv`, `pandas`, `streamlit`, or `plotly` | Activate `.venv` and run `python -m pip install -r requirements.txt`. The Alpaca package name is `alpaca-py`. |
 | Yellow import underline in the editor | Use **Python: Select Interpreter** and choose `.venv/bin/python`. |
 | Missing or empty credentials | Set both credential names exactly as shown in the root `.env`; also check for empty exported environment variables. |
 | Account or market data request fails | Verify paper credentials, connectivity, and market data access. |
 | No bars or HOLD due to insufficient data | Check the date range and available trading sessions; increase `lookback_days` when calling the feed if needed. |
 | Signal logging fails | Check database directory permissions and that the signal includes a valid timestamp and price. That symbol is skipped. |
 | `AUDIT ERROR` after submission | Reconcile the displayed Alpaca order ID with SQLite. The broker submission succeeded; do not resubmit it to repair the log. |
+| Dashboard data appears unchanged after refresh | API snapshots are cached for 60 seconds. Refresh after expiry; signal calculations use completed 15-minute bars. |
+| Dashboard audit tabs are empty | Launch from the same project directory as the execution pipeline. Monitoring does not create audit events. |
+| Dashboard launched with `python app.py` | Use `python -m streamlit run app.py` to start the Streamlit server. |
 
 ## Validation and development workflow
 
@@ -210,7 +238,7 @@ Integration and connectivity were validated directly against the live Alpaca Pap
 | Market clock retrieval | Passed. |
 | IEX historical bars for SPY, QQQ, AAPL, MSFT, and NVDA | Passed; non-empty data returned for all five assets. |
 
-These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. The offline suite covers routing, signal and order logging calls, audit failures, schema initialization, SQL parameterization, UTC ordering, and database round trips. All 13 tests passed. A separate temporary-database integration check confirmed three signal records and two order records with a mocked broker client. Run the suite with `python -m unittest discover -s tests -v`. Connectivity validation does not establish strategy performance.
+These were read-only API checks; no orders were submitted. Indicator calculations and signal boundaries were also checked with sample price series, including Wilder RSI reference values, rising/falling/flat prices, and insufficient-data handling. The offline suite covers routing, signal and order logging calls, audit failures, schema initialization, SQL parameterization, UTC ordering, and database round trips. Dashboard tests additionally cover rendering, cached refreshes, unavailable services, and absence of broker or audit mutations. A separate temporary-database integration check confirmed three signal records and two order records with a mocked broker client. Run the suite with `python -m unittest discover -s tests -v`. Connectivity validation does not establish strategy performance.
 
 For local development, activate `.venv`, install `requirements.txt`, and run `test_connection.py`, `data_feed.py`, and `strategy.py` in sequence. Recheck connectivity after credential or dependency changes, and validate indicator behavior after strategy changes.
 
@@ -223,9 +251,10 @@ For local development, activate `.venv`, install `requirements.txt`, and run `te
 | `data_feed.py` | Fetches historical IEX bars and returns one pandas DataFrame per symbol. |
 | `strategy.py` | Calculates EMA 9, EMA 21, and RSI 14; generates BUY, SELL, or HOLD signals and prints a watchlist table. |
 | `execution.py` | Routes paper bracket entries and position exits with position, pending-order, and buying-power checks. |
+| `app.py` | Read-only Streamlit account monitoring, Plotly charts, and SQLite audit views. |
 | `database.py` | Creates SQLite log tables, persists signals and orders, and exposes pandas history queries. |
-| `tests/` | Offline execution and SQLite persistence tests. |
-| `requirements.txt` | Declares `alpaca-py`, `python-dotenv`, and `pandas`. |
+| `tests/` | Offline dashboard rendering, read-only behavior, execution, and SQLite persistence tests. |
+| `requirements.txt` | Declares `alpaca-py`, `python-dotenv`, `pandas`, `streamlit`, and `plotly`. |
 | `.vscode/settings.json` | Sets the default Python interpreter to the project's `.venv`. |
 
-Data flows from `.env` through `config.py` into `data_feed.py`, then into `strategy.py` and `execution.py`. The execution pipeline writes audit records through `database.py`. The account diagnostic script loads `.env` independently and uses `TradingClient(..., paper=True)`.
+Data flows from `.env` through `config.py` into `data_feed.py`, then into `strategy.py` and `execution.py`. The execution pipeline writes audit records through `database.py`. Separately, `app.py` reads the paper account, obtains bars and signals through the data and strategy modules, and queries SQLite history; it does not import the execution module. The account diagnostic script loads `.env` independently and uses `TradingClient(..., paper=True)`.

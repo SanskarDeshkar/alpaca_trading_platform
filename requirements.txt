@@ -1,3 +1,6 @@
 alpaca-py==0.44.0
 python-dotenv>=1.0,<2.0
 pandas>=1.5.3,<4.0
+
+streamlit>=1.68,<2.0
+plotly>=5.0,<8.0
