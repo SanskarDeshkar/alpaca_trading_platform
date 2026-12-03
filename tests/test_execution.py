@@ -51,10 +51,10 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(request.qty, 100)
         self.assertEqual(request.order_class.value, 'bracket')
         self.assertEqual(request.time_in_force.value, 'gtc')
-        self.assertEqual(request.take_profit.limit_price, 104)
-        self.assertEqual(request.stop_loss.stop_price, 98)
+        self.assertEqual(request.take_profit.limit_price, 102)
+        self.assertEqual(request.stop_loss.stop_price, 99)
         self.log_order.assert_called_once_with(symbol='SPY', side='BUY', qty=100,
-            price=100, take_profit=104, stop_loss=98,
+            price=100, take_profit=102, stop_loss=99,
             order_id=str(self.client.submit_order.return_value.id), status='SUBMITTED')
 
     def test_duplicate_checks(self):
@@ -82,12 +82,28 @@ class ExecutionTests(unittest.TestCase):
 
     def test_close_and_hold(self):
         self.client.get_all_positions.return_value = [SimpleNamespace(symbol='SPY', qty='2', current_price='101')]
-        execution.process_signals({'SPY': {'signal': 'SELL'}, 'NVDA': {'signal': 'HOLD'}})
+        execution.process_signals({'SPY': {'signal': 'SELL'}, 'NVDA': {'signal': 'HOLD'}}, allow_signal_sell=True)
         self.client.close_position.assert_called_once_with('SPY')
         self.assertEqual(self.log_signal.call_count, 2)
         self.log_order.assert_called_once_with(symbol='SPY', side='SELL', qty=2,
             price=101, order_id=str(self.client.close_position.return_value.id), status='SUBMITTED')
         self.client.submit_order.assert_not_called()
+
+    def test_default_sell_skipped_but_logged(self):
+        self.client.get_all_positions.return_value = [SimpleNamespace(symbol='SPY', qty='2', current_price='101')]
+        signal = dict(symbol='SPY', signal='SELL', timestamp='2026-12-02T15:00:00Z',
+                      current_price=101., ema_9=100., ema_21=102., ema_200=99., rsi_14=42.)
+        with patch.object(execution, 'close_position_if_held') as close, patch('builtins.print') as output:
+            result = execution.process_signals({'SPY': signal})
+        close.assert_not_called()
+        self.client.close_position.assert_not_called()
+        self.client.close_all_positions.assert_not_called()
+        self.client.submit_order.assert_not_called()
+        self.log_signal.assert_called_once_with(signal)
+        self.log_order.assert_not_called()
+        self.assertEqual(result[0]['status'], 'SKIPPED')
+        self.assertEqual(result[0]['detail'], 'Bracket-only exit mode (SIGNAL_SELL disabled)')
+        output.assert_any_call('[SKIPPED] SPY: SELL ignored in bracket-only mode (TP/SL active)')
 
     def test_submission_failure(self):
         self.client.submit_order.side_effect = ConnectionError()

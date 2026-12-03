@@ -15,7 +15,7 @@ from alpaca.trading.requests import (
 
 from config import (
     ALPACA_API_KEY, ALPACA_SECRET_KEY, MAX_POSITION_SIZE_USD,
-    STOP_LOSS_PCT, TAKE_PROFIT_PCT,
+    STOP_LOSS_PCT, TAKE_PROFIT_PCT, ALLOW_SIGNAL_SELL,
 )
 
 client = TradingClient(api_key=ALPACA_API_KEY, secret_key=ALPACA_SECRET_KEY, paper=True)
@@ -100,7 +100,7 @@ def close_position_if_held(symbol: str) -> Any | None:
     return order
 
 
-def process_signals(signals: dict[str, dict]) -> list[dict[str, Any]]:
+def process_signals(signals: dict[str, dict], allow_signal_sell: bool = ALLOW_SIGNAL_SELL) -> list[dict[str, Any]]:
     """Process one batch serially; failed checks never authorize a buy.
 
     Run a single router instance. Broker checks do not provide an atomic lock
@@ -144,9 +144,13 @@ def process_signals(signals: dict[str, dict]) -> list[dict[str, Any]]:
                         row.update(status="SUBMITTED" if order is not None else "ERROR",
                                    detail=f"BUY {qty} shares" if order is not None else "Submission failed; reconcile broker state")
             elif signal == "SELL":
-                order = close_position_if_held(symbol)
-                row.update(status="SUBMITTED" if order is not None else "NOT_SUBMITTED",
-                           detail="Close requested" if order is not None else "No close submitted; see diagnostic")
+                if not allow_signal_sell:
+                    row.update(status="SKIPPED", detail="Bracket-only exit mode (SIGNAL_SELL disabled)")
+                    print(f"[SKIPPED] {symbol}: SELL ignored in bracket-only mode (TP/SL active)")
+                else:
+                    order = close_position_if_held(symbol)
+                    row.update(status="SUBMITTED" if order is not None else "NOT_SUBMITTED",
+                               detail="Close requested" if order is not None else "No close submitted; see diagnostic")
             elif signal == "HOLD":
                 row["detail"] = "No action taken"
             else:

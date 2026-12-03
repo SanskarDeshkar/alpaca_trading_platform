@@ -5,6 +5,8 @@ import sys
 
 import pandas as pd
 
+from config import EMA_TREND_SPAN, RSI_BUY_THRESHOLD
+
 
 def calculate_rsi(close: pd.Series, periods: int = 14) -> pd.Series:
     """Wilder RSI, seeded with the mean of the first `periods` changes.
@@ -28,10 +30,10 @@ def calculate_rsi(close: pd.Series, periods: int = 14) -> pd.Series:
     return rsi.mask((avg_gain == 0) & (avg_loss == 0), 50.0)
 
 
-def generate_signals(data_dict: dict[str, pd.DataFrame]) -> dict[str, dict]:
+def generate_signals(data_dict: dict[str, pd.DataFrame], use_trend_filter: bool = True) -> dict[str, dict]:
     """Append indicators in place and evaluate the final row of each frame.
 
-    Callers must supply chronological, completed bars. Fewer than 30 rows
+    Callers must supply chronological, completed bars. Fewer than 205 rows (30 with the trend filter disabled)
     produce HOLD with unavailable indicators set to None and a reason.
     """
     results: dict[str, dict] = {}
@@ -45,11 +47,13 @@ def generate_signals(data_dict: dict[str, pd.DataFrame]) -> dict[str, dict]:
             "current_price": float(close.iloc[-1]) if len(close) else None,
             "ema_9": None,
             "ema_21": None,
+            "ema_200": None,
             "rsi_14": None,
             "timestamp": frame.index[-1] if len(frame) else None,
         }
-        if len(frame) < 30:
-            result["reason"] = "Insufficient data (at least 30 bars required)"
+        minimum_bars = max(205, EMA_TREND_SPAN + 5) if use_trend_filter else 30
+        if len(frame) < minimum_bars:
+            result["reason"] = f"Insufficient data (at least {minimum_bars} bars required)"
             results[symbol] = result
             continue
         if not close.map(math.isfinite).all():
@@ -57,12 +61,14 @@ def generate_signals(data_dict: dict[str, pd.DataFrame]) -> dict[str, dict]:
 
         frame["EMA_9"] = close.ewm(span=9, adjust=False).mean()
         frame["EMA_21"] = close.ewm(span=21, adjust=False).mean()
+        frame["EMA_200"] = close.ewm(span=EMA_TREND_SPAN, adjust=False).mean()
         frame["RSI_14"] = calculate_rsi(close)
         ema_9 = float(frame["EMA_9"].iloc[-1])
         ema_21 = float(frame["EMA_21"].iloc[-1])
         rsi_14 = float(frame["RSI_14"].iloc[-1])
-        result.update(ema_9=ema_9, ema_21=ema_21, rsi_14=rsi_14)
-        if ema_9 > ema_21 and rsi_14 < 45:
+        ema_200 = float(frame["EMA_200"].iloc[-1])
+        result.update(ema_9=ema_9, ema_21=ema_21, ema_200=ema_200, rsi_14=rsi_14)
+        if ema_9 > ema_21 and rsi_14 < RSI_BUY_THRESHOLD and (not use_trend_filter or close.iloc[-1] > ema_200):
             result["signal"] = "BUY"
         elif ema_9 < ema_21 or rsi_14 > 70:
             result["signal"] = "SELL"
@@ -94,7 +100,7 @@ def main() -> int:
 
     table = pd.DataFrame(signals.values()).rename(columns={
         "symbol": "Symbol", "signal": "Signal", "current_price": "Price ($)",
-        "ema_9": "EMA 9", "ema_21": "EMA 21", "rsi_14": "RSI 14",
+        "ema_9": "EMA 9", "ema_21": "EMA 21", "ema_200": "EMA 200", "rsi_14": "RSI 14",
         "timestamp": "Timestamp (UTC)", "reason": "Reason",
     })
     print("\nStrategy signals — completed 15-minute IEX bars")

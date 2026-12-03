@@ -19,7 +19,7 @@ BAR_COLUMNS: list[str] = ["open", "high", "low", "close", "volume", "vwap"]
 
 
 def get_recent_bars(
-    symbols: list[str], timeframe_minutes: int = 15, lookback_days: int = 5
+    symbols: list[str], timeframe_minutes: int = 15, lookback_days: int = 25
 ) -> dict[str, pd.DataFrame]:
     """Return sorted IEX bars for each symbol over a calendar-day lookback.
 

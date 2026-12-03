@@ -28,13 +28,20 @@ if _missing:
 
 WATCHLIST: list[str] = ["SPY", "QQQ", "AAPL", "MSFT", "NVDA"]
 MAX_POSITION_SIZE_USD: float = 10000.0
-STOP_LOSS_PCT: float = 0.02
-TAKE_PROFIT_PCT: float = 0.04
+STOP_LOSS_PCT: float = 0.01
+TAKE_PROFIT_PCT: float = 0.02
+# False: positions exit via attached Alpaca +2% TP / -1% SL brackets, not early SELL signals.
+ALLOW_SIGNAL_SELL: bool = False
+EMA_TREND_SPAN: int = 200
+RSI_BUY_THRESHOLD: float = 40.0
 
 __all__ = [
     "ALPACA_API_KEY",
     "ALPACA_SECRET_KEY",
     "WATCHLIST",
+    "ALLOW_SIGNAL_SELL",
+    "EMA_TREND_SPAN",
+    "RSI_BUY_THRESHOLD",
     "MAX_POSITION_SIZE_USD",
     "STOP_LOSS_PCT",
     "TAKE_PROFIT_PCT",
